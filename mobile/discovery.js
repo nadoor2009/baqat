@@ -41,8 +41,8 @@ export function Photo({ meal, style, uri, category = 'food' }) {
     resizeMode="cover" style={[styles.photo, style]} />;
 }
 
-export function CategoryGrid({ onSelect }) {
-  return <View style={styles.grid}>{categories.map(([id, title]) =>
+export function CategoryGrid({ onSelect, limit = categories.length }) {
+  return <View style={styles.grid}>{categories.slice(0, limit).map(([id, title]) =>
     <Pressable key={id} accessibilityRole="button" onPress={() => onSelect(id)}
       style={({ pressed }) => [styles.tile, id === 'food' && styles.featured, pressed && styles.pressed]}>
       <Icon name={['food', 'fun', 'travel', 'stay'].includes(id) ? id : 'other'} color={id === 'food' ? colors.onPrimary : colors.primary} />

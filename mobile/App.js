@@ -16,15 +16,17 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { api, authenticate, errorMessage, riyadhDay, riyadhTime } from './api';
 
 const meals = [['both', 'الغداء والعشاء'], ['lunch', 'الغداء'], ['dinner', 'العشاء']];
+const sortOptions = [['default', 'ترتيب النتائج'], ['price', 'الأقل سعرًا'], ['person', 'الأقل للشخص']];
+const cityChoices = [['', 'كل المملكة']];
 const categoriesWithAll = [['all', 'كل الأنشطة'], ...categories];
 const cityOptions = ['الرياض', 'جدة', 'مكة المكرمة', 'المدينة المنورة', 'الدمام', 'أبها', 'تبوك', 'بريدة',
   'حائل', 'عرعر', 'سكاكا', 'جازان', 'نجران', 'الباحة'].map(city => [city, city]);
 const money = amount => new Intl.NumberFormat('ar-SA', { maximumFractionDigits: 2 }).format(amount / 100) + ' ريال';
 const normalize = value => value.trim().replace(/[٠-٩]/g, digit => '٠١٢٣٤٥٦٧٨٩'.indexOf(digit)).replace(/٫/g, '.');
 
-function Button({ label, onPress, secondary = false, disabled = false, selected, icon, filled, accessibilityLabel }) {
+function Button({ label, onPress, secondary = false, disabled = false, selected, expanded, icon, filled, accessibilityLabel }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel || label}
-    accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress}
+    accessibilityState={{ disabled, selected, expanded }} disabled={disabled} onPress={onPress}
     style={({ pressed }) => [styles.button, secondary && styles.secondary,
       pressed && styles.pressed, disabled && styles.disabled]}>
     {icon && <Icon name={icon} color={secondary ? colors.primary : colors.onPrimary} size={18} filled={filled} />}
@@ -48,14 +50,15 @@ function Choices({ options, value, change }) {
     <Button key={id} label={label} selected={value === id} secondary={value !== id} onPress={() => change(id)} />)}</View>;
 }
 
-function Picker({ label, options, value, change, custom = false }) {
+function Picker({ label, options, value, change, custom = false, compact = false }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const select = id => { change(id); setOpen(false); setQuery(''); };
   const selected = options.find(([id]) => id === value)?.[1] || value || 'اختر المدينة';
   return <View style={styles.field}>
-    <Text style={styles.label}>{label}</Text>
-    <Button label={selected} secondary onPress={() => setOpen(!open)} />
+    {!compact && <Text style={styles.label}>{label}</Text>}
+    <Button label={selected} accessibilityLabel={label + '، ' + selected} expanded={open}
+      secondary onPress={() => setOpen(!open)} />
     {open && <>
       {custom && <Input label="ابحث عن مدينة" value={query} onChangeText={setQuery} maxLength={80} />}
       <Choices options={options.filter(([, name]) => name.includes(query.trim()))} value={value} change={select} />
@@ -108,6 +111,8 @@ const voucherKey = (uid, offerId) => 'baqat.voucher.' + encodeURIComponent(uid).
 function Mobile() {
   const [screen, setScreen] = useState('welcome');
   const [filters, setFilters] = useState({ day: riyadhDay(), people: '1', budget: '', meal: 'both', city: '', category: 'all', q: '' });
+  const [homeCatalog, setHomeCatalog] = useState(null);
+  const [allCategories, setAllCategories] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const [applied, setApplied] = useState(filters);
   const [admin, setAdmin] = useState(false);
@@ -190,8 +195,7 @@ function Mobile() {
     }
   }
 
-  async function search(showResults = false) {
-    const searchFilters = showResults ? filters : applied;
+  async function search(showResults = false, searchFilters = showResults ? filters : applied) {
     const day = normalize(searchFilters.day);
     const people = Number(normalize(searchFilters.people));
     const budget = searchFilters.budget.trim() ? Math.round(Number(normalize(searchFilters.budget)) * 100) : 10000000;
@@ -205,6 +209,20 @@ function Mobile() {
     setSearched(true);
     setSelected(current => results.filter(item => current.some(chosen => chosen.id === item.id)));
   }
+
+  useEffect(() => {
+    if (screen !== 'home') return;
+    let current = true;
+    const city = filters.city;
+    setHomeCatalog(null);
+    const query = 'offers?category=all&meal=both&people=1&budget=10000000&day=' +
+      riyadhDay() + '&city=' + encodeURIComponent(city);
+    api(query).then(
+      items => { if (current) setHomeCatalog({ city, items: items.slice(0, 3) }); },
+      () => { if (current) setHomeCatalog({ city, failed: true }); },
+    );
+    return () => { current = false; };
+  }, [screen, filters.city]);
 
   useEffect(() => {
     let mounted = true;
@@ -465,6 +483,12 @@ function Mobile() {
   if (sort === 'price') displayed.sort((a, b) => a.price_halalas - b.price_halalas);
   if (sort === 'person') displayed.sort((a, b) => a.price_halalas / a.people - b.price_halalas / b.people);
   const today = riyadhDay();
+  const todayCatalog = homeCatalog?.city === filters.city ? homeCatalog : null;
+  function browseToday() {
+    const next = { day: today, people: '1', budget: '', meal: 'both', city: filters.city, category: 'all', q: '' };
+    setFilters(next);
+    run(() => search(true, next));
+  }
   const dateAfter = days => new Date(Date.parse(today + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
   const weekday = new Date(today + 'T00:00:00Z').getUTCDay();
   const weekend = dateAfter(weekday === 6 ? 0 : (5 - weekday + 7) % 7);
@@ -503,26 +527,53 @@ function Mobile() {
         </View>}
         {screen === 'home' && <>
           <View style={styles.homeFeature}>
-            <View style={styles.heroTicket}><BrandMark size={70} reversed /></View>
             <View style={styles.homeBody}>
               <Text accessibilityRole="header" style={styles.heroTitle}>وش ودّك تسوي اليوم؟</Text>
-              <Text style={styles.heroText}>مطاعم وتجارب وأنشطة في كل المملكة.</Text>
+              <Text style={styles.heroText}>اعثر على باقة تناسب مدينتك وميزانيتك.</Text>
               <Button label="ابحث عن باقة" icon="search" secondary onPress={() => navigate('search')} />
             </View>
           </View>
-          <Title>تصفّح حسب الفئة</Title>
-          <CategoryGrid onSelect={selectCategory} />
-          <Button label="جرّب عروضًا افتراضية" secondary onPress={showPreview} />
-          <Button label="شاشة الترحيب" secondary onPress={() => navigate('welcome')} />
+          <View style={styles.sectionHeading}>
+            <Title>متاح اليوم</Title>
+            {!!todayCatalog?.items?.length && <Button label="عرض الكل" secondary disabled={busy} onPress={browseToday} />}
+          </View>
+          {!todayCatalog ? <ActivityIndicator color={colors.primary} accessibilityLabel="جاري تحميل باقات اليوم" /> :
+            todayCatalog.items?.length ? todayCatalog.items.map(item => (
+              <Pressable key={item.id} accessibilityRole="button"
+                accessibilityLabel={item.name + '، ' + money(item.price_halalas)}
+                accessibilityHint={item.venue + '، ' + item.city}
+                onPress={() => openOffer(item)}
+                style={({ pressed }) => [styles.homeOffer, pressed && styles.pressed]}>
+                <Photo uri={item.image_url} meal={item.meal} category={item.category} style={styles.homeThumbnail} />
+                <View style={styles.offerText}>
+                  <Text style={styles.homeOfferName}>{item.name}</Text>
+                  <Text style={styles.summaryText}>{item.venue} · {item.city}</Text>
+                  <Text style={styles.homePrice}>{money(item.price_halalas)}</Text>
+                </View>
+              </Pressable>
+            )) : <Card>
+              <Copy>{todayCatalog.failed ? 'تعذّر تحميل باقات اليوم.' : 'ما فيه باقات متاحة اليوم في ' + (filters.city || 'المملكة') + '.'}</Copy>
+              <Button label="افتح البحث" secondary onPress={() => navigate('search')} />
+            </Card>}
+          <View style={styles.sectionHeading}>
+            <Title>تصفّح الأنشطة</Title>
+            <Button label={allCategories ? 'عرض أقل' : 'كل الأنشطة'} expanded={allCategories} secondary
+              onPress={() => setAllCategories(current => !current)} />
+          </View>
+          <CategoryGrid onSelect={selectCategory} limit={allCategories ? categories.length : 6} />
+          <View style={styles.row}>
+            <Button label="العروض التجريبية" secondary onPress={showPreview} />
+            <Button label="شاشة الترحيب" secondary onPress={() => navigate('welcome')} />
+          </View>
         </>}
         {screen === 'search' && <Card>
             <Title>ابحث عن باقة</Title>
-            <Picker label="المدينة" options={[[ '', 'كل المملكة' ], ...cityOptions]} value={filters.city} custom
+            <Picker label="المدينة" options={[...cityChoices, ...cityOptions]} value={filters.city} custom
               change={city => setFilters(current => ({ ...current, city }))} />
             <Picker label="النشاط" options={categoriesWithAll} value={filters.category}
               change={category => setFilters(current => ({ ...current, category, meal: 'both' }))} />
-            <Button label={advanced ? 'إخفاء خيارات البحث' : 'التاريخ والميزانية وخيارات البحث'} secondary
-              onPress={() => setAdvanced(!advanced)} />
+            <Button label={advanced ? 'إخفاء الفلاتر الإضافية' : 'التاريخ والميزانية والمزيد'} expanded={advanced} secondary
+              onPress={() => setAdvanced(current => !current)} />
             {advanced && <>
             <Input label="اسم الباقة أو المنشأة" value={filters.q} maxLength={100}
               onChangeText={q => setFilters(current => ({ ...current, q }))} />
@@ -550,19 +601,24 @@ function Mobile() {
             <Button label="اعرض الباقات المناسبة" disabled={busy} onPress={() => run(() => search(true))} />
         </Card>}
         {screen === 'results' && <>
-          <Card>
-            <Title>{preview ? 'باقات تجريبية' : 'نتائج البحث'}</Title>
-            <Copy>{preview ? 'أمثلة من الرياض' : (applied.city || 'كل المملكة') + ' · ' + categoriesWithAll.find(([id]) => id === applied.category)?.[1]}</Copy>
-            {!preview && <Copy>{applied.day} · {applied.people} {applied.people === '1' ? 'شخص' : 'أشخاص'}{applied.budget.trim() ? ' · حتى ' + money(Math.round(Number(normalize(applied.budget)) * 100)) : ''}</Copy>}
-            {preview && <Copy>أمثلة افتراضية لتجربة التطبيق.</Copy>}
-            <View style={styles.row}>
-              <Button label="عدّل البحث" secondary onPress={() => navigate('search')} />
-              <Button label="الخريطة" secondary disabled={!displayed.length} onPress={() => navigate('map')} />
+          <Card style={styles.resultsHeader}>
+            <View style={styles.sectionHeading}>
+              <Title>{preview ? 'باقات تجريبية' : 'نتائج البحث'}</Title>
+              <Button label="تعديل البحث" secondary onPress={() => navigate('search')} />
             </View>
+            <Text style={styles.summaryText}>{preview ? 'أمثلة من الرياض' : (applied.city || 'كل المملكة') + ' · ' + categoriesWithAll.find(([id]) => id === applied.category)?.[1]}</Text>
+            {!preview && <Text style={styles.summaryText}>
+              {applied.day} · {applied.people} {applied.people === '1' ? 'شخص' : 'أشخاص'}{applied.budget.trim() ? ' · حتى ' + money(Math.round(Number(normalize(applied.budget)) * 100)) : ''}
+            </Text>}
           </Card>
-          <Choices options={[['default', 'نتائج البحث'], ['price', 'الأقل سعرًا'], ['person', 'الأقل للشخص']]} value={sort} change={setSort} />
+          {displayed.length > 0 && <View style={styles.resultsTools}>
+            <View style={styles.sectionHeading}>
+              <Title>{'الباقات (' + displayed.length + ')'}</Title>
+              <Button label="الخريطة" icon="pin" secondary onPress={() => navigate('map')} />
+            </View>
+            <Picker label="ترتيب الباقات" options={sortOptions} value={sort} change={setSort} compact />
+          </View>}
           {selected.length >= 2 && <Button label={'قارن الباقات (' + selected.length + ')'} onPress={() => navigate('compare')} />}
-          {displayed.length > 0 && <Title>الباقات المطابقة ({displayed.length})</Title>}
           {!busy && !displayed.length && <Card>
             <Title>ما لقينا باقات مطابقة</Title>
             <Copy>جرّب تاريخًا آخر أو وسّع نطاق البحث.</Copy>
@@ -895,8 +951,16 @@ const styles = StyleSheet.create({
   thumbnail: { width: 92, height: 104 },
   sample: { color: '#4f356a', backgroundColor: '#FFDFED', fontWeight: '700', alignSelf: 'flex-end', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
   homeFeature: { overflow: 'hidden', borderRadius: 24, backgroundColor: colors.deep },
-  heroTicket: { alignSelf: 'flex-end', backgroundColor: colors.primary, margin: 16, marginBottom: 0, borderRadius: 22 },
-  homeBody: { gap: 12, padding: 16 },
+  homeBody: { gap: 8, padding: 20 },
+  sectionHeading: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' },
+  homeOffer: { flexDirection: 'row-reverse', gap: 12, padding: 12, borderRadius: 16, borderWidth: 1,
+    borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center' },
+  homeThumbnail: { width: 80, height: 80 },
+  homeOfferName: { color: colors.ink, fontSize: 17, fontWeight: '800', textAlign: 'right' },
+  homePrice: { color: colors.primary, fontSize: 17, fontWeight: '800', textAlign: 'right' },
+  summaryText: { color: colors.muted, fontSize: 14, lineHeight: 21, textAlign: 'right' },
+  resultsHeader: { gap: 4 },
+  resultsTools: { gap: 8 },
   listing: { padding: 0, gap: 0, overflow: 'hidden' },
   listingLink: { minHeight: 48 },
   listingPhoto: { height: 148, borderRadius: 0 },
