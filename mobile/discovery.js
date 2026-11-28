@@ -34,7 +34,7 @@ export function Photo({ meal, style, uri, category = 'food' }) {
   const [failed, setFailed] = React.useState(null);
   const fallback = illustrations[meal] || illustrations.both;
   if (category !== 'food' && (!uri || failed === uri)) return <View style={[styles.photo, styles.placeholder, style]}>
-    <Icon name={['fun', 'travel', 'stay'].includes(category) ? category : 'other'} size={36} />
+    <Icon name={categories.some(([id]) => id === category) ? category : 'other'} size={36} />
   </View>;
   return <Image accessible={false} accessibilityIgnoresInvertColors source={{ uri: uri && failed !== uri ? uri : fallback }}
     onError={() => { if (uri) setFailed(uri); }}
@@ -45,7 +45,7 @@ export function CategoryGrid({ onSelect, limit = categories.length }) {
   return <View style={styles.grid}>{categories.slice(0, limit).map(([id, title]) =>
     <Pressable key={id} accessibilityRole="button" onPress={() => onSelect(id)}
       style={({ pressed }) => [styles.tile, id === 'food' && styles.featured, pressed && styles.pressed]}>
-      <Icon name={['food', 'fun', 'travel', 'stay'].includes(id) ? id : 'other'} color={id === 'food' ? colors.onPrimary : colors.primary} />
+      <Icon name={id} color={id === 'food' ? colors.onPrimary : colors.primary} />
       <Text style={[styles.title, id === 'food' && styles.featuredText]}>{title}</Text>
     </Pressable>)}</View>;
 }
