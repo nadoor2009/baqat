@@ -25,6 +25,12 @@ const paths = {
   fun: 'M7 7h10c2 0 3 2 4 5l1 3a2 2 0 0 1-3 2l-3-2H8l-3 2a2 2 0 0 1-3-2l1-3c1-3 2-5 4-5z M6 11h4m-2-2v4m7-2h.1m3 0h.1',
   travel: 'M22 2 9 15 M22 2l-8 20-5-7-7-5 20-8z',
   stay: 'M3 18V6m18 12v-6H3m0 4h18 M7 12V9h4v3m2 0V8h5a3 3 0 0 1 3 3',
+  sports: 'M3 8v8m4-10v12m10-12v12m4-10v8M7 12h10',
+  wellness: 'M12 20c-5 0-8-3-8-8 4 0 7 2 8 5 1-3 4-5 8-5 0 5-3 8-8 8z M12 16c-3-3-3-6 0-10 3 4 3 7 0 10z',
+  shopping: 'M4 8h16l1 13H3z M8 9V6a4 4 0 0 1 8 0v3',
+  events: 'M4 5h16v16H4z M4 10h16 M8 3v4m8-4v4 M8 15h2m4 0h2',
+  learning: 'M3 5h5a4 4 0 0 1 4 4v12a4 4 0 0 0-4-4H3z M21 5h-5a4 4 0 0 0-4 4v12a4 4 0 0 1 4-4h5z',
+  services: 'M4 8h16v12H4z M8 8V5h8v3 M4 13h16 M10 13v2h4v-2',
   other: 'M12 3v18m-9-9h18 M6 6l12 12m0-12L6 18',
   check: 'm5 12 5 5 9-10',
 };

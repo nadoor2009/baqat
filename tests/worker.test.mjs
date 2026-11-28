@@ -10,6 +10,7 @@ test('voucher issues once and can be used once only by the owner before expiry',
   sqlite.exec(readFileSync(new URL('../migrations/0001_baqat.sql', import.meta.url), 'utf8'));
   sqlite.exec(readFileSync(new URL('../migrations/0002_offer_image.sql', import.meta.url), 'utf8'));
   const prepare = sql => ({
+    all: async () => ({ results: sqlite.prepare(sql).all() }),
     bind: (...parameters) => ({
       first: async () => sqlite.prepare(sql).get(...parameters),
       all: async () => ({ results: sqlite.prepare(sql).all(...parameters) }),
@@ -34,6 +35,7 @@ test('voucher issues once and can be used once only by the owner before expiry',
     legacyHash, customer, offer, '2020-01-01', '2020-01-02', '2020-01-01',
   );
   sqlite.exec(readFileSync(new URL('../migrations/0003_nationwide_catalog.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0004_offer_operations.sql', import.meta.url), 'utf8'));
   assert.equal(sqlite.prepare('SELECT offer_id FROM vouchers WHERE token_hash = ?').get(legacyHash).offer_id, offer);
   assert.deepEqual(sqlite.prepare('PRAGMA foreign_key_check').all(), []);
   sqlite.prepare('DELETE FROM vouchers WHERE token_hash = ?').run(legacyHash);
@@ -125,6 +127,10 @@ test('voucher issues once and can be used once only by the owner before expiry',
   assert.equal((await post('admin/offers', admin, { id: offer }, 'PATCH')).status, 200);
   assert.equal((await publicPage()).status, 404);
   assert.equal((await post('admin/offers', admin, { id: offer }, 'PATCH')).status, 409);
+  assert.equal((await post('merchant/offers/' + offer, owner, { published: true }, 'PATCH')).status, 404);
+  const decisions = await (await post('admin/decisions', admin, undefined, 'GET')).json();
+  assert.equal(decisions[0].name, 'Dinner');
+  assert.equal((await post('admin/offers', admin, { id: offer, approved: true }, 'PATCH')).status, 200);
   assert.equal((await post('merchant/offers/' + offer, owner, { published: true }, 'PATCH')).status, 200);
   assert.equal((await edit(owner, { image_url: 'http://example.test/image.jpg' })).status, 400);
   assert.equal((await edit(owner, { image_url: 'https://example.test/image.jpg' })).status, 200);
@@ -132,6 +138,14 @@ test('voucher issues once and can be used once only by the owner before expiry',
   assert.equal(sqlite.prepare('SELECT image_url FROM offers WHERE id = ?').get(offer).image_url, 'https://example.test/image.jpg');
   assert.equal(sqlite.prepare('SELECT price_halalas, published FROM offers WHERE id = ?').get(offer).price_halalas, 14900);
   assert.equal(sqlite.prepare('SELECT published FROM offers WHERE id = ?').get(offer).published, 1);
+  assert.equal((await edit(owner, { merchant_terms: 'تستخدم داخل الفرع', photo_jpeg: '/9j/2Q==' })).status, 200);
+  const photo = await worker.fetch(new Request('https://baqat.local/api/offers/' + offer + '/photo'), env);
+  assert.equal(photo.headers.get('Content-Type'), 'image/jpeg');
+  assert.deepEqual([...new Uint8Array(await photo.arrayBuffer())], [255, 216, 255, 217]);
+  assert.equal((await (await publicPage()).json()).offers[0].merchant_terms, 'تستخدم داخل الفرع');
+  const imageUrl = 'https://baqat.local/api/offers/' + offer + '/photo';
+  assert.equal((await edit(owner, { image_url: imageUrl })).status, 200);
+  assert.equal((await worker.fetch(new Request(imageUrl), env)).status, 200);
   const [{ code: expired }] = await (await issue()).json();
   sqlite.exec("UPDATE vouchers SET expires_at = '2000-01-01T00:00:00.000Z' WHERE redeemed_at IS NULL");
   assert.deepEqual(await redeem(expired), []);
@@ -142,6 +156,9 @@ test('merchant approval requires an allowlisted verified account and is idempote
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
   sqlite.exec(readFileSync(new URL('../migrations/0001_baqat.sql', import.meta.url), 'utf8'));
+  for (const name of ['0002_offer_image', '0003_nationwide_catalog', '0004_offer_operations']) {
+    sqlite.exec(readFileSync(new URL('../migrations/' + name + '.sql', import.meta.url), 'utf8'));
+  }
   const prepare = sql => ({
     bind: (...parameters) => ({
       first: async () => sqlite.prepare(sql).get(...parameters),
@@ -159,7 +176,7 @@ test('merchant approval requires an allowlisted verified account and is idempote
     method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token },
     body: body ? JSON.stringify(body) : undefined,
   }), env);
-  assert.equal((await request('merchant', applicant, { name: 'Test Merchant' })).status, 201);
+  assert.equal((await request('merchant', applicant, { name: 'Test Merchant', city: 'جدة', branch: 'الشاطئ' })).status, 201);
   assert.equal((await request('merchant', applicant, { name: 'Different name' })).status, 200);
   assert.equal((await request('admin/merchants', applicant)).status, 403);
   assert.equal((await request('admin/merchants', applicant, { user_id: applicant })).status, 403);
@@ -168,6 +185,10 @@ test('merchant approval requires an allowlisted verified account and is idempote
   assert.deepEqual(await (await request(dashboard + 'pending&q=test', admin)).json(), {
     merchants: [{ user_id: applicant, name: 'Test Merchant' }], pending: 1, approved: 0,
   });
+  const [application] = (await (await request(dashboard + 'pending&details=1', admin)).json()).merchants;
+  assert.equal(application.application_city, 'جدة');
+  assert.equal(application.application_branch, 'الشاطئ');
+  assert.equal(Number.isNaN(Date.parse(application.submitted_at)), false);
   const pending = await (await request('admin/merchants', admin)).json();
   assert.deepEqual(pending, [{ user_id: applicant, name: 'Test Merchant' }]);
   assert.equal((await request('admin/merchants', admin, { user_id: applicant })).status, 200);
@@ -184,12 +205,20 @@ test('merchant approval requires an allowlisted verified account and is idempote
   assert.equal((await request('admin/merchants', applicant, suspend)).status, 403);
   assert.equal((await request('admin/merchants', admin, suspend)).status, 200);
   assert.equal((await (await request('account', applicant)).json()).merchant.approved, 0);
+  assert.match((await (await request('account', applicant)).json()).merchant.review_reason, /للمراجعة/);
+  const log = await (await request('admin/decisions', admin)).json();
+  assert.equal(log.length, 2);
+  assert.ok(log.some(entry => entry.action === 'أُوقف اعتماد المنشأة'));
+
 });
 
 test('verified Saudi phone users have account access without admin privileges', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec(readFileSync(new URL('../migrations/0001_baqat.sql', import.meta.url), 'utf8'));
+  for (const name of ['0002_offer_image', '0003_nationwide_catalog', '0004_offer_operations']) {
+    db.exec(readFileSync(new URL('../migrations/' + name + '.sql', import.meta.url), 'utf8'));
+  }
   let phoneNumber = '+966500000001';
   t.mock.method(globalThis, 'fetch', async () => Response.json({
     users: [{ localId: 'phone-customer-uid', emailVerified: false, phoneNumber }],
