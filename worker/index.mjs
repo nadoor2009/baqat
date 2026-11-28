@@ -312,6 +312,53 @@ async function reviewMerchants(request, db, uid, env) {
   return json({ message: 'NOT_FOUND' }, 404);
 }
 
+async function merchantActivity(db, uid) {
+  if (!(await db.prepare('SELECT approved FROM merchants WHERE user_id = ?').bind(uid).first())?.approved) {
+    throw new ApiError(403, 'MERCHANT_REQUIRED');
+  }
+  const now = iso(Date.now());
+  const [summary, recent] = await db.batch([
+    db.prepare(`SELECT count(*) AS issued, count(v.redeemed_at) AS redeemed,
+      count(CASE WHEN v.redeemed_at IS NULL AND v.expires_at > ?
+        AND o.published = 1 AND o.ends_at > ? THEN 1 END) AS active
+      FROM vouchers v JOIN offers o ON o.id = v.offer_id WHERE o.merchant_id = ?`)
+      .bind(now, now, uid),
+    db.prepare(`SELECT o.name AS offer_name, o.city, v.redeemed_at
+      FROM vouchers v JOIN offers o ON o.id = v.offer_id
+      WHERE o.merchant_id = ? AND v.redeemed_at IS NOT NULL
+      ORDER BY v.redeemed_at DESC, v.token_hash LIMIT 20`).bind(uid),
+  ]);
+  return { ...summary.results[0], recent: recent.results };
+}
+
+async function manageCatalog(request, db, uid, env) {
+  if (!adminUids(env).includes(uid)) throw new ApiError(403, 'ADMIN_REQUIRED');
+  if (request.method === 'GET') {
+    const query = new URL(request.url).searchParams.get('q')?.trim() || '';
+    requireValid(query.length <= 100);
+    const [summary, list] = await db.batch([
+      db.prepare(`SELECT count(*) AS total, count(CASE WHEN o.published = 1 AND m.approved = 1
+        AND o.ends_at > ? THEN 1 END) AS published
+        FROM offers o JOIN merchants m ON m.user_id = o.merchant_id`).bind(iso(Date.now())),
+      db.prepare(`SELECT o.id, o.name, o.city, o.category, o.published, o.starts_at, o.ends_at,
+        m.name AS merchant_name, m.approved
+        FROM offers o JOIN merchants m ON m.user_id = o.merchant_id
+        WHERE instr(lower(o.name || ' ' || m.name || ' ' || o.city), lower(?)) > 0
+        ORDER BY o.published DESC, o.starts_at DESC, o.id LIMIT 100`).bind(query),
+    ]);
+    return { ...summary.results[0], offers: list.results };
+  }
+  if (request.method === 'PATCH') {
+    const { id } = await body(request);
+    requireValid(typeof id === 'string' && uuid.test(id));
+    const offer = await db.prepare('UPDATE offers SET published = 0 WHERE id = ? AND published = 1 RETURNING id')
+      .bind(id).first();
+    if (!offer) throw new ApiError(409, 'OFFER_UNAVAILABLE');
+    return offer;
+  }
+  throw new ApiError(404, 'NOT_FOUND');
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -330,6 +377,8 @@ export default {
         return json({ merchant: merchant ?? null, admin: adminUids(env).includes(uid) });
       }
       if (path === '/api/admin/merchants') return await reviewMerchants(request, db, uid, env);
+      if (path === '/api/admin/offers') return json(await manageCatalog(request, db, uid, env));
+      if (path === '/api/merchant/activity' && method === 'GET') return json(await merchantActivity(db, uid));
       if (path === '/api/merchant') {
         if (method === 'GET') {
           const profile = await db.prepare('SELECT name, approved FROM merchants WHERE user_id = ?').bind(uid).first();

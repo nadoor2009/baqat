@@ -9,7 +9,7 @@ import QRCode from 'react-native-qrcode-svg';
 import { CategoryGrid, Photo, categories, sampleOffers } from './discovery';
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet,
+  ActivityIndicator, Alert, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet,
   StatusBar, Text, TextInput, View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -98,6 +98,41 @@ function OfferCard({ offer, onOpen, selected, onCompare, saved, onSave }) {
   </Card>;
 }
 
+const merchantViews = [
+  ['all', 'الكل'], ['live', 'متاحة'], ['scheduled', 'مجدولة'], ['draft', 'غير منشورة'], ['expired', 'منتهية'],
+];
+const arabicCount = new Intl.NumberFormat('ar-SA');
+const offerState = (offer, now) => Date.parse(offer.ends_at) <= now ? 'expired'
+  : !offer.published ? 'draft' : Date.parse(offer.starts_at) > now ? 'scheduled' : 'live';
+
+function DashboardStats({ items }) {
+  return <View style={styles.dashboardStats}>{items.map(([label, count]) =>
+    <View key={label} style={styles.dashboardMetric}>
+      <Text style={styles.metricValue}>{count == null ? '—' : arabicCount.format(count)}</Text>
+      <Text style={styles.summaryText}>{label}</Text>
+    </View>)}</View>;
+}
+
+function DashboardHeader({ title, subtitle, onBack, children }) {
+  return <>
+    <View style={styles.sectionHeading}>
+      <Title>{subtitle}</Title>
+      <Button label="حسابي" secondary onPress={onBack} />
+    </View>
+    <View style={styles.dashboardBanner}>
+      <Text accessibilityRole="header" style={styles.heroTitle}>{title}</Text>
+      {children}
+    </View>
+  </>;
+}
+
+function confirmDashboardAction(message, label, onPress, destructive = false) {
+  Alert.alert(label, message, [
+    { text: 'إلغاء', style: 'cancel' },
+    { text: label, style: destructive ? 'destructive' : 'default', onPress },
+  ]);
+}
+
 const offerFields = [
   ['name', 'اسم الباقة'], ['venue', 'اسم الفرع (اختياري)'],
   ['price', 'السعر النهائي بالريال', 'decimal-pad'], ['people', 'عدد الأشخاص', 'number-pad'],
@@ -117,6 +152,12 @@ function Mobile() {
   const [applied, setApplied] = useState(filters);
   const [admin, setAdmin] = useState(false);
   const [reviews, setReviews] = useState(null);
+  const [adminView, setAdminView] = useState('merchants');
+  const [catalog, setCatalog] = useState(null);
+  const [catalogQuery, setCatalogQuery] = useState('');
+  const [activity, setActivity] = useState(null);
+  const [offerFilter, setOfferFilter] = useState('all');
+  const [offerQuery, setOfferQuery] = useState('');
   const [status, setStatus] = useState('pending');
   const [merchantQuery, setMerchantQuery] = useState('');
   const [sort, setSort] = useState('default');
@@ -169,6 +210,12 @@ function Mobile() {
     setMerchant(null);
     setAdmin(false);
     setReviews(null);
+    setAdminView('merchants');
+    setCatalog(null);
+    setCatalogQuery('');
+    setActivity(null);
+    setOfferFilter('all');
+    setOfferQuery('');
     setStatus('pending');
     setMerchantQuery('');
     setMerchantOffers([]);
@@ -287,6 +334,39 @@ function Mobile() {
     const data = await api('admin/merchants?status=' + nextStatus + '&q=' + encodeURIComponent(merchantQuery.trim()), { token });
     setStatus(nextStatus);
     setReviews(data);
+  }
+
+  async function loadCatalog() {
+    const data = await api('admin/offers?q=' + encodeURIComponent(catalogQuery.trim()), { token });
+    setCatalog(data);
+    setAdminView('offers');
+  }
+
+  function openActivity() {
+    navigate('merchant-activity');
+    return run(async () => setActivity(await api('merchant/activity', { token })));
+  }
+
+  function reviewMerchant(item) {
+    const approving = status === 'pending';
+    const label = approving ? 'اعتماد المنشأة' : 'إيقاف الاعتماد';
+    const message = approving ? 'هل تحققت من بيانات «' + item.name + '»؟'
+      : 'ستختفي باقات «' + item.name + '» من نتائج البحث حتى إعادة الاعتماد.';
+    confirmDashboardAction(message, label, () => run(async () => {
+      await api('admin/merchants', { method: 'POST', token, body: {
+        user_id: item.user_id, approved: approving,
+      } });
+      await loadReviews(status);
+      setNote(approving ? 'تم اعتماد المنشأة.' : 'تم إيقاف اعتماد المنشأة.');
+    }), !approving);
+  }
+
+  function unpublishFromCatalog(item) {
+    confirmDashboardAction('ستختفي «' + item.name + '» من نتائج البحث.', 'إيقاف النشر', () => run(async () => {
+      await api('admin/offers', { method: 'PATCH', token, body: { id: item.id } });
+      await loadCatalog();
+      setNote('تم إيقاف نشر الباقة.');
+    }), true);
   }
 
   async function finishPhone(pending, code) {
@@ -498,6 +578,14 @@ function Mobile() {
     latitudeDelta: applied.city && !preview ? 0.3 : 16,
     longitudeDelta: applied.city && !preview ? 0.3 : 23,
   } : null;
+  const now = Date.now();
+  const offerTotals = merchantOffers.reduce((counts, item) => {
+    counts[offerState(item, now)]++;
+    return counts;
+  }, { live: 0, scheduled: 0, draft: 0, expired: 0 });
+  const visibleMerchantOffers = merchantOffers.filter(item =>
+    (offerFilter === 'all' || offerState(item, now) === offerFilter) &&
+    (item.name + ' ' + item.city).toLowerCase().includes(offerQuery.trim().toLowerCase()));
   const voucher = offer ? vouchers[offer.id] : null;
   const activeVoucher = voucher && Date.parse(voucher.expires_at) > Date.now();
   return <SafeAreaView style={styles.safe}>
@@ -755,6 +843,7 @@ function Mobile() {
           {token && !linkingPhone && <>
             {admin && <Button label="لوحة الإدارة" disabled={busy} onPress={() => run(async () => {
               await loadReviews(status);
+              setAdminView('merchants');
               navigate('admin');
             })} />}
             <Button label="رموزي" disabled={busy} onPress={openMyVouchers} />
@@ -776,59 +865,114 @@ function Mobile() {
           </>}
         </>}
         {screen === 'admin' && admin && <>
-          <View style={styles.hero}>
-            <Text accessibilityRole="header" style={styles.heroTitle}>لوحة الإدارة</Text>
-            <Text style={styles.heroText}>{reviews?.pending} بانتظار المراجعة · {reviews?.approved} منشأة معتمدة</Text>
+          <DashboardHeader subtitle="لوحة الإدارة" title="إدارة باقات" onBack={() => navigate('account')}>
+            <DashboardStats items={[[ 'بانتظار المراجعة', reviews?.pending ], [ 'منشآت معتمدة', reviews?.approved ]]} />
+          </DashboardHeader>
+          <View style={styles.row}>
+            <Button label="المنشآت" secondary={adminView !== 'merchants'} selected={adminView === 'merchants'}
+              disabled={busy} onPress={() => setAdminView('merchants')} />
+            <Button label="كتالوج الباقات" secondary={adminView !== 'offers'} selected={adminView === 'offers'}
+              disabled={busy} onPress={() => { setAdminView('offers'); run(loadCatalog); }} />
           </View>
-          <Card>
-            <Input label="ابحث باسم المنشأة" maxLength={100} value={merchantQuery} onChangeText={setMerchantQuery} />
-            <Button label="ابحث" secondary disabled={busy} onPress={() => run(() => loadReviews(status))} />
-          </Card>
-          <Choices options={[[ 'pending', 'طلبات المراجعة' ], [ 'approved', 'المنشآت المعتمدة' ]]}
-            value={status} change={nextStatus => run(() => loadReviews(nextStatus))} />
-          {reviews?.merchants.length === 0 && <Card><Copy>لا توجد منشآت في هذه القائمة.</Copy></Card>}
-          {reviews?.merchants.map(item => <Card key={item.user_id}>
-            <Title>{item.name}</Title>
-            <Button label={status === 'pending' ? 'اعتماد المنشأة' : 'إيقاف اعتماد المنشأة'}
-              disabled={busy} onPress={() => run(async () => {
-                await api('admin/merchants', { method: 'POST', token, body: {
-                  user_id: item.user_id, approved: status === 'pending',
-                } });
-                await loadReviews(status);
-              })} />
-          </Card>)}
+          {adminView === 'merchants' ? <>
+            <Card>
+              <Title>مراجعة المنشآت</Title>
+              <Input label="اسم المنشأة" maxLength={100} value={merchantQuery} onChangeText={setMerchantQuery}
+                returnKeyType="search" onSubmitEditing={() => run(() => loadReviews(status))} />
+              <View style={styles.row}>
+                <Button label="ابحث" icon="search" disabled={busy} onPress={() => run(() => loadReviews(status))} />
+                <Button label="طلبات المراجعة" secondary={status !== 'pending'} selected={status === 'pending'}
+                  disabled={busy} onPress={() => run(() => loadReviews('pending'))} />
+                <Button label="المعتمدة" secondary={status !== 'approved'} selected={status === 'approved'}
+                  disabled={busy} onPress={() => run(() => loadReviews('approved'))} />
+              </View>
+            </Card>
+            {reviews?.merchants.length === 0 && <Card><Copy>ما فيه منشآت تطابق البحث.</Copy></Card>}
+            {reviews?.merchants.length === 100 && <Copy>تظهر أول ١٠٠ منشأة. استخدم البحث للوصول إلى منشأة محددة.</Copy>}
+            {reviews?.merchants.map(item => <Card key={item.user_id}>
+              <View style={styles.sectionHeading}>
+                <Title>{item.name}</Title>
+                <Text style={styles.sample}>{status === 'pending' ? 'بانتظار الاعتماد' : 'معتمدة'}</Text>
+              </View>
+              <Button label={status === 'pending' ? 'اعتماد المنشأة' : 'إيقاف الاعتماد'}
+                secondary={status === 'approved'} disabled={busy} onPress={() => reviewMerchant(item)} />
+            </Card>)}
+          </> : <>
+            <DashboardStats items={[[ 'إجمالي الباقات', catalog?.total ], [ 'منشورة وقابلة للعرض', catalog?.published ]]} />
+            <Card>
+              <Input label="اسم الباقة أو المنشأة أو المدينة" maxLength={100} value={catalogQuery}
+                onChangeText={setCatalogQuery} returnKeyType="search" onSubmitEditing={() => run(loadCatalog)} />
+              <Button label="ابحث في الباقات" icon="search" disabled={busy} onPress={() => run(loadCatalog)} />
+            </Card>
+            {catalog?.offers.length === 0 && <Card><Copy>ما فيه باقات تطابق البحث.</Copy></Card>}
+            {catalog?.offers.length === 100 && <Copy>تظهر أول ١٠٠ باقة. ضيّق البحث للاطلاع على باقة محددة.</Copy>}
+            {catalog?.offers.map(item => <Card key={item.id}>
+              <Title>{item.name}</Title>
+              <Copy>{item.merchant_name} · {item.city} · {categories.find(([id]) => id === item.category)?.[1]}</Copy>
+              <Text style={styles.sample}>{!item.approved ? 'المنشأة غير معتمدة' : merchantViews.find(([id]) => id === offerState(item, now))?.[1]}</Text>
+              {!!item.published && <Button label="إيقاف النشر" secondary disabled={busy} onPress={() => unpublishFromCatalog(item)} />}
+            </Card>)}
+          </>}
         </>}
         {screen === 'merchant' && merchant?.approved ? <>
-          <View style={styles.hero}>
-            <Text style={styles.heroText}>لوحة المنشأة</Text>
-            <Text style={styles.heroTitle}>{merchant.name}</Text>
-            <View style={styles.row}>
-              <Button label="أضف باقة" secondary onPress={() => { cancelEdit(); navigate('offer-editor'); }} />
-              <Button label="استخدم رمز عميل" secondary onPress={() => navigate('merchant-redeem')} />
-            </View>
+          <DashboardHeader subtitle="لوحة المنشأة" title={merchant.name} onBack={() => navigate('account')}>
+            <DashboardStats items={[[ 'متاحة الآن', offerTotals.live ], [ 'مجدولة', offerTotals.scheduled ], [ 'غير منشورة', offerTotals.draft ]]} />
+          </DashboardHeader>
+          <View style={styles.row}>
+            <Button label="أضف باقة" disabled={busy} onPress={() => { cancelEdit(); navigate('offer-editor'); }} />
+            <Button label="استخدم رمزًا" secondary disabled={busy} onPress={() => navigate('merchant-redeem')} />
+            <Button label="سجل الرموز" secondary disabled={busy} onPress={openActivity} />
           </View>
-          <Title>باقاتي</Title>
-          {!merchantOffers.length && <Card><Copy>ما أضفت أي باقة إلى الآن.</Copy></Card>}
-          {merchantOffers.map(item => {
-            const expired = Date.parse(item.ends_at) <= Date.now();
+          <Card>
+            <View style={styles.sectionHeading}>
+              <Title>إدارة الباقات</Title>
+              <Button label="تحديث" secondary disabled={busy} onPress={() => run(() => refreshMerchant(token))} />
+            </View>
+            <Input label="ابحث في باقاتك بالاسم أو المدينة" value={offerQuery} onChangeText={setOfferQuery} />
+            <Picker label="حالة الباقة" options={merchantViews} value={offerFilter} change={setOfferFilter} />
+          </Card>
+          {visibleMerchantOffers.length === 0 && <Card>
+            <Copy>{merchantOffers.length ? 'ما فيه باقات تطابق البحث.' : 'ما أضفت أي باقة إلى الآن.'}</Copy>
+          </Card>}
+          {visibleMerchantOffers.map(item => {
+            const state = offerState(item, now);
             return <Card key={item.id}>
               <View style={styles.offerRow}>
                 <View style={styles.offerText}>
-                  <Text style={styles.sample}>{expired ? 'منتهية' : item.published ? 'منشورة' : 'مسودة'}</Text>
+                  <Text style={styles.sample}>{merchantViews.find(([id]) => id === state)?.[1]}</Text>
                   <Title>{item.name}</Title>
-                  <Copy>{money(item.price_halalas)} · {item.people} أشخاص</Copy>
+                  <Copy>{item.city} · {money(item.price_halalas)}</Copy>
                   <Copy>حتى {riyadhTime(item.ends_at)}</Copy>
                 </View>
                 <Photo uri={item.image_url} meal={item.meal} category={item.category} style={styles.thumbnail} />
               </View>
               <View style={styles.row}>
-                <Button label="تعديل" secondary disabled={busy} onPress={() => editOffer(item)} />
+                <Button label="تعديل الباقة" secondary disabled={busy} onPress={() => editOffer(item)} />
                 <Button label={item.published ? 'أوقف النشر' : 'انشر الباقة'}
-                  disabled={busy || (expired && !item.published)} onPress={() => publish(item)} />
+                  disabled={busy || (state === 'expired' && !item.published)} onPress={() => {
+                    if (item.published) confirmDashboardAction('ستختفي الباقة من نتائج البحث.', 'أوقف النشر', () => publish(item), true);
+                    else publish(item);
+                  }} />
               </View>
             </Card>;
           })}
         </> : null}
+        {screen === 'merchant-activity' && merchant?.approved && <>
+          <View style={styles.sectionHeading}>
+            <Title>سجل الرموز</Title>
+            <Button label="لوحة المنشأة" secondary onPress={() => navigate('merchant')} />
+          </View>
+          <DashboardStats items={[[ 'صادرة', activity?.issued ], [ 'سارية', activity?.active ], [ 'مستخدمة', activity?.redeemed ]]} />
+          <View style={styles.sectionHeading}>
+            <Title>آخر عمليات الاستخدام</Title>
+            <Button label="تحديث" secondary disabled={busy} onPress={openActivity} />
+          </View>
+          {activity?.recent.length === 0 && <Card><Copy>ما تم استخدام أي رمز حتى الآن.</Copy></Card>}
+          {activity?.recent.map((item, i) => <Card key={item.redeemed_at + '-' + i}>
+            <Title>{item.offer_name}</Title>
+            <Copy>{item.city} · {riyadhTime(item.redeemed_at)}</Copy>
+          </Card>)}
+        </>}
         {screen === 'merchant-redeem' && merchant?.approved ? <>
           <Button label="العودة إلى لوحة المنشأة" secondary onPress={() => navigate('merchant')} />
           <Card>
@@ -844,7 +988,7 @@ function Mobile() {
               const code = voucherCode(codeInput);
               if (!code) return setNote('أدخل رمز باقات كاملًا أو امسحه بالكاميرا.');
               const [used] = await api('vouchers/redeem', { token, method: 'POST', body: { code } });
-              if (used) setCodeInput('');
+              if (used) { setCodeInput(''); setActivity(null); }
               setNote(used ? 'تم استخدام رمز «' + used.offer_name + '».' : 'الرمز غير متاح للاستخدام.');
               scroll.current?.scrollTo({ y: 0, animated: true });
             })} />
@@ -961,6 +1105,10 @@ const styles = StyleSheet.create({
   summaryText: { color: colors.muted, fontSize: 14, lineHeight: 21, textAlign: 'right' },
   resultsHeader: { gap: 4 },
   resultsTools: { gap: 8 },
+  dashboardBanner: { backgroundColor: colors.deep, borderRadius: 22, padding: 16, gap: 12 },
+  dashboardStats: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
+  dashboardMetric: { flexBasis: 88, flexGrow: 1, backgroundColor: colors.soft, borderRadius: 12, padding: 12, gap: 4 },
+  metricValue: { fontSize: 22, fontWeight: '900', color: colors.primary, textAlign: 'right' },
   listing: { padding: 0, gap: 0, overflow: 'hidden' },
   listingLink: { minHeight: 48 },
   listingPhoto: { height: 148, borderRadius: 0 },

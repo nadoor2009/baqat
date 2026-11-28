@@ -37,7 +37,9 @@ test('voucher issues once and can be used once only by the owner before expiry',
   assert.equal(sqlite.prepare('SELECT offer_id FROM vouchers WHERE token_hash = ?').get(legacyHash).offer_id, offer);
   assert.deepEqual(sqlite.prepare('PRAGMA foreign_key_check').all(), []);
   sqlite.prepare('DELETE FROM vouchers WHERE token_hash = ?').run(legacyHash);
-  const env = { DB: { prepare }, FIREBASE_API_KEY: 'test-key' };
+  const admin = 'verified-administrator-account';
+  const env = { DB: { prepare, batch: statements => Promise.all(statements.map(statement => statement.all())) },
+    FIREBASE_API_KEY: 'test-key', BAQAT_ADMIN_UIDS: admin };
   const post = (path, token, body, method = 'POST') => worker.fetch(new Request('https://baqat.local/api/' + path, {
     method,
     headers: { Authorization: 'Bearer ' + token },
@@ -109,6 +111,21 @@ test('voucher issues once and can be used once only by the owner before expiry',
   const redemptions = await Promise.all([redeem(code), redeem(code)]);
   assert.deepEqual(redemptions.map(result => result.length).sort(), [0, 1]);
   assert.equal((await history(customer))[0].status, 'used');
+  assert.equal((await post('merchant/activity', outsider, undefined, 'GET')).status, 403);
+  const report = await (await post('merchant/activity', owner, undefined, 'GET')).json();
+  assert.deepEqual([report.issued, report.active, report.redeemed], [1, 0, 1]);
+  assert.equal(report.recent[0].offer_name, 'Dinner');
+  assert.equal('customer_id' in report.recent[0], false);
+  assert.equal('token_hash' in report.recent[0], false);
+  assert.equal((await post('admin/offers', owner, undefined, 'GET')).status, 403);
+  assert.equal((await post('admin/offers', owner, { id: offer }, 'PATCH')).status, 403);
+  const catalog = await (await post('admin/offers?q=Test%20Merchant', admin, undefined, 'GET')).json();
+  assert.deepEqual([catalog.total, catalog.published], [2, 1]);
+  assert.equal(catalog.offers.length, 2);
+  assert.equal((await post('admin/offers', admin, { id: offer }, 'PATCH')).status, 200);
+  assert.equal((await publicPage()).status, 404);
+  assert.equal((await post('admin/offers', admin, { id: offer }, 'PATCH')).status, 409);
+  assert.equal((await post('merchant/offers/' + offer, owner, { published: true }, 'PATCH')).status, 200);
   assert.equal((await edit(owner, { image_url: 'http://example.test/image.jpg' })).status, 400);
   assert.equal((await edit(owner, { image_url: 'https://example.test/image.jpg' })).status, 200);
   assert.equal((await edit(owner)).status, 200);
